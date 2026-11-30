@@ -72,6 +72,7 @@ const insumoCara = (negId) => S.data.insumos.find((i) => i.negocio_id === negId 
 // ======================================================================
 function pantallaAcceso(html) {
   $('#app').hidden = true;
+  document.documentElement.dataset.tema = 'mixto';
   const p = $('#pantalla-acceso');
   p.hidden = false;
   p.innerHTML = `<div class="caja"><span class="logo"></span><h1>Retrobox Finanzas</h1>${html}</div>`;
@@ -133,6 +134,7 @@ async function iniciar() {
     return mostrarConfiguracion(msg);
   }
   if (!S.data.negocios.length) await sembrarInicial();
+  try { await asegurarEjemplosLePotIt(); } catch (e) { console.warn(e); }
   $('#pantalla-acceso').hidden = true;
   $('#app').hidden = false;
   $('#modo-badge').textContent = S.db.modo === 'local' ? 'Modo local · solo este navegador' : `En línea · ${S.email}`;
@@ -145,10 +147,25 @@ async function cargarTodo() {
   TABLAS.forEach((t, i) => (S.data[t] = res[i]));
 }
 
+// Insumos de ejemplo para Le Pot-It: costo en $0 a propósito, para que pongas tu costo real.
+const EJEMPLOS_LEPOTIT = [
+  ['Tierra negra', 'libra'], ['Hojarasca', 'libra'], ['Maceta', 'unidad'],
+  ['Abono orgánico', 'libra'], ['Piedrín decorativo', 'libra'], ['Planta / esqueje', 'unidad'],
+];
 async function sembrarInicial() {
   const rb = await S.db.insert('negocios', { nombre: 'Retrobox', multiplicador_precio: 2, color: '#e4572e' });
-  await S.db.insert('negocios', { nombre: 'Le Pot-It', multiplicador_precio: 2, color: '#4f9d69' });
+  await S.db.insert('negocios', { nombre: 'Le Pot-It', multiplicador_precio: 2, color: '#4fae6e' });
   await S.db.insert('insumos', { negocio_id: rb.id, nombre: 'Cara impresa tabloide couche', unidad: 'cara', costo_unit: 0.75 });
+  await cargarTodo();
+}
+// Si Le Pot-It no tiene insumos (y no se sembraron antes en este negocio), agrega los ejemplos de plantas
+async function asegurarEjemplosLePotIt() {
+  const lp = S.data.negocios.find(esLePotIt);
+  if (!lp || S.data.insumos.some((i) => i.negocio_id === lp.id)) return;
+  const flag = 'rbf_ejemplos_' + lp.id;
+  if (leerLS(flag, false)) return;
+  for (const [nombre, unidad] of EJEMPLOS_LEPOTIT) await S.db.insert('insumos', { negocio_id: lp.id, nombre, unidad, costo_unit: 0 });
+  try { localStorage.setItem(flag, 'true'); } catch {}
   await cargarTodo();
 }
 
@@ -216,7 +233,27 @@ $('#tabs').onclick = (e) => {
   render(); window.scrollTo({ top: 0 });
 };
 
+// Tema visual según el negocio seleccionado
+const esLePotIt = (n) => /pot/i.test(n?.nombre || '');
+const esRetrobox = (n) => /retro/i.test(n?.nombre || '');
+function aplicarTema() {
+  const root = document.documentElement;
+  const n = S.negocio ? negById().get(S.negocio) : null;
+  root.style.removeProperty('--acento');
+  let tema = 'mixto';
+  if (n && esLePotIt(n)) tema = 'lepotit';
+  else if (n && esRetrobox(n)) tema = 'retrobox';
+  else if (n) { tema = 'retrobox'; root.style.setProperty('--acento', n.color); }
+  root.dataset.tema = tema;
+  const meta = document.querySelector('meta[name=theme-color]');
+  if (meta) meta.content = tema === 'lepotit' ? '#ffffff' : '#141416';
+  const titulo = document.querySelector('.marca strong');
+  if (titulo) titulo.textContent = n ? `${n.nombre} · Finanzas` : 'Retrobox + Le Pot-It · Finanzas';
+}
+const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
 function render() {
+  aplicarTema();
   Object.values(S.charts).forEach((c) => c.destroy()); S.charts = {};
   const v = $('#vista');
   v.onclick = v.onchange = v.oninput = null;
@@ -289,7 +326,7 @@ function vResumen() {
         <p style="margin:.2rem 0 .6rem">Invertido en equipo: <b class="num">${money(inv.inversion)}</b> · Utilidad operativa acumulada: <b class="num ${signo(inv.utilidadAcum)}">${money(inv.utilidadAcum)}</b></p>
         <div class="barra"><div style="width:${inv.pct}%"></div></div>
         <p class="nota">${inv.pct >= 100 ? '✔ Inversión recuperada.' : `Recuperado ${pct(inv.pct)}. Faltan <b>${money(inv.pendiente)}</b>. Mira cuántos meses en Proyección.`}</p>`
-      : `<p class="suave">Aún no registras compras de equipo. Cuando compres la guillotina u otro equipo, regístralo en Gastos como <b>Equipo / inversión</b> y aquí verás cuánto llevas recuperado.</p>`}
+      : `<p class="suave">Aún no registras compras de equipo. Cuando compres equipo (guillotina, herramientas, estantes…), regístralo en Gastos como <b>Equipo / inversión</b> y aquí verás cuánto llevas recuperado.</p>`}
       <h3 style="margin-top:1.3rem">Productos con más margen (periodo)</h3>
       ${ranking.length ? `<table><thead><tr><th>Producto</th><th class="r">Uds</th><th class="r">Margen</th><th class="r">%</th></tr></thead><tbody>
         ${ranking.map((r) => `<tr><td>${esc(r.nombre)}</td><td class="r num">${r.unidades}</td><td class="r num">${money(r.margen)}</td><td class="r num">${pct(r.margenPct)}</td></tr>`).join('')}
@@ -309,24 +346,27 @@ function mResumen(v) {
 }
 
 function graficoMensual(canvas, labels, ingresos, costos, utilidad, proyectadoDesde = null) {
-  const grid = 'rgba(255,255,255,.06)';
+  const grid = cssVar('--grid'), acento = cssVar('--barra-ingreso') || cssVar('--acento'), costo = cssVar('--barra-costo'),
+    bien = cssVar('--bien'), suave = cssVar('--suave');
+  const alfa = (hex, a) => { const h = hex.replace('#', ''); if (h.length !== 6) return hex;
+    return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${a})`; };
   const punteado = (ctx) => (proyectadoDesde !== null && ctx.p1DataIndex >= proyectadoDesde ? [6, 5] : undefined);
   return new Chart(canvas, {
     data: {
       labels,
       datasets: [
-        { type: 'bar', label: 'Ingresos', data: ingresos, backgroundColor: labels.map((_, i) => proyectadoDesde !== null && i >= proyectadoDesde ? 'rgba(228,87,46,.35)' : '#e4572e'), borderRadius: 4, order: 2 },
-        { type: 'bar', label: 'Costos + gastos', data: costos, backgroundColor: labels.map((_, i) => proyectadoDesde !== null && i >= proyectadoDesde ? 'rgba(120,120,135,.3)' : '#55555f'), borderRadius: 4, order: 2 },
-        { type: 'line', label: 'Utilidad operativa', data: utilidad, borderColor: '#3fb37f', backgroundColor: '#3fb37f', tension: .3, pointRadius: 3, order: 1, segment: { borderDash: punteado } },
+        { type: 'bar', label: 'Ingresos', data: ingresos, backgroundColor: labels.map((_, i) => proyectadoDesde !== null && i >= proyectadoDesde ? alfa(acento, .35) : acento), borderRadius: 4, order: 2 },
+        { type: 'bar', label: 'Costos + gastos', data: costos, backgroundColor: labels.map((_, i) => proyectadoDesde !== null && i >= proyectadoDesde ? alfa(costo, .45) : costo), borderRadius: 4, order: 2 },
+        { type: 'line', label: 'Utilidad operativa', data: utilidad, borderColor: bien, backgroundColor: bien, tension: .3, pointRadius: 3, order: 1, segment: { borderDash: punteado } },
       ],
     },
     options: {
       maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { labels: { color: '#9b9ba6', boxWidth: 12 } },
+      plugins: { legend: { labels: { color: suave, boxWidth: 12 } },
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.parsed.y)}` } } },
       scales: {
-        x: { ticks: { color: '#9b9ba6' }, grid: { display: false } },
-        y: { ticks: { color: '#9b9ba6', callback: (v) => '$' + v }, grid: { color: grid } },
+        x: { ticks: { color: suave }, grid: { display: false } },
+        y: { ticks: { color: suave, callback: (v) => '$' + v }, grid: { color: grid } },
       },
     },
   });
@@ -619,7 +659,7 @@ function vCatalogo() {
         <div>
           <div class="fila entre"><h3 style="margin:0">Insumos</h3><button class="mini" data-nuevo-insumo="${n.id}">+ Insumo</button></div>
           ${ins.length ? `<table style="margin-top:.4rem"><tbody>${ins.map((i) => `<tr>
-            <td>${esc(i.nombre)}<br><small>por ${esc(i.unidad)}</small></td><td class="r num">${money(i.costo_unit)}</td>
+            <td>${esc(i.nombre)}<br><small>por ${esc(i.unidad)}</small></td><td class="r num">${Number(i.costo_unit) > 0 ? money(i.costo_unit) : '<span class="neg">pon tu costo</span>'}</td>
             <td class="r" style="white-space:nowrap"><button class="mini" data-editar-insumo="${i.id}">Editar</button> <button class="mini peligro" data-borrar-insumo="${i.id}">✕</button></td></tr>`).join('')}</tbody></table>`
           : '<p class="suave">Sin insumos.</p>'}
         </div>
@@ -632,7 +672,7 @@ function vCatalogo() {
               <td class="r num">${money(f.costo)}</td><td class="r num">${money(f.precio)}${p.precio_venta == null ? '<br><small>sugerido</small>' : ''}</td>
               <td class="r num ${signo(f.margen)}">${money(f.margen)}<br><small>${pct(f.margenPct)}</small></td>
               <td class="r" style="white-space:nowrap"><button class="mini" data-editar-prod="${p.id}">Editar</button> <button class="mini peligro" data-borrar-prod="${p.id}">✕</button></td></tr>`; }).join('')}</tbody></table></div>`
-          : '<p class="suave">Sin productos. Ejemplo: "Manual Silent Hill 2 (PS2)" = 20 caras impresas.</p>'}
+          : `<p class="suave">Sin productos. Ejemplo: ${esLePotIt(n) ? '"Suculenta en maceta #4" = 1 maceta + 2 lb tierra negra + 0.5 lb hojarasca + 1 planta' : '"Manual Silent Hill 2 (PS2)" = 20 caras impresas'}.</p>`}
         </div>
       </div>
     </div>`;
@@ -660,8 +700,8 @@ function formInsumo(i = null, negId = null) {
   negId = i?.negocio_id || negId;
   abrirModal(`<h2>${i ? 'Editar insumo' : 'Nuevo insumo'} · ${esc(nombreNeg(negId))}</h2>
     <div class="campos">
-      <label class="campo" style="grid-column: span 2">Nombre <input name="nombre" value="${esc(i?.nombre || '')}" placeholder="Ej: Foldcote tabloide, grapa, sticker vinil" required></label>
-      <label class="campo">Unidad <input name="unidad" value="${esc(i?.unidad || 'unidad')}" placeholder="cara, hoja, unidad" required></label>
+      <label class="campo" style="grid-column: span 2">Nombre <input name="nombre" value="${esc(i?.nombre || '')}" placeholder="${esLePotIt(negById().get(negId)) ? 'Ej: Tierra negra, hojarasca, maceta' : 'Ej: Foldcote tabloide, grapa, sticker vinil'}" required></label>
+      <label class="campo">Unidad <input name="unidad" value="${esc(i?.unidad || 'unidad')}" placeholder="${esLePotIt(negById().get(negId)) ? 'libra, unidad, saco' : 'cara, hoja, unidad'}" required></label>
       <label class="campo">Costo por unidad ($) <input type="number" name="costo_unit" min="0" step="0.0001" value="${i?.costo_unit ?? ''}" required></label>
     </div>
     <p class="nota">Tip: usa la unidad <b>cara</b> para el papel impreso; así la venta personalizada calcula el costo por número de caras.</p>
@@ -682,8 +722,8 @@ function formProducto(p = null, negId = null) {
     <button type="button" class="mini peligro" data-quitar-comp>✕</button></div>`;
   abrirModal(`<h2>${p ? 'Editar producto' : 'Nuevo producto'} · ${esc(neg?.nombre)}</h2>
     <div class="campos">
-      <label class="campo" style="grid-column: span 2">Nombre <input name="nombre" value="${esc(p?.nombre || '')}" placeholder="Ej: Manual Silent Hill 2 (PS2)" required></label>
-      <label class="campo">Categoría <select name="categoria">${opciones(CATEGORIAS_PROD, p?.categoria || 'Manual')}</select></label>
+      <label class="campo" style="grid-column: span 2">Nombre <input name="nombre" value="${esc(p?.nombre || '')}" placeholder="${esLePotIt(neg) ? 'Ej: Suculenta en maceta #4' : 'Ej: Manual Silent Hill 2 (PS2)'}" required></label>
+      <label class="campo">Categoría <select name="categoria">${opciones(CATEGORIAS_PROD, p?.categoria || (esLePotIt(neg) ? 'Producto' : 'Manual'))}</select></label>
     </div>
     <h3 style="margin-top:1rem">Receta de costo</h3>
     ${ins.length ? '' : '<p class="error-txt">Este negocio no tiene insumos. Puedes usar solo "Costo extra" o crear insumos primero.</p>'}
